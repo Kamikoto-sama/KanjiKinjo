@@ -386,9 +386,28 @@ rt {
         font-size: 3.25rem;
     }
 
-    .word-menu [role="menuitem"],
-    .word-menu [role="menuitemcheckbox"] {
-        min-height: 36px;
+    .word-menu {
+        max-width: calc(100vw - 1.5rem);
+    }
+
+    .word-menu :is([role="menuitem"], [role="menuitemcheckbox"]) {
+        min-height: 3rem;
+        gap: 0.75rem;
+        padding: 0.5rem 0.75rem;
         font-size: 1rem;
+        line-height: 1.5;
+    }
+
+    .word-menu :is([role="menuitem"], [role="menuitemcheckbox"]) > svg {
+        width: 1.25rem;
+        height: 1.25rem;
+    }
+
+    .word-menu [role="menuitemcheckbox"] {
+        padding-left: 2.75rem;
+    }
+
+    .word-menu [role="menuitemcheckbox"] > svg {
+        left: 0.75rem;
     }
 }
