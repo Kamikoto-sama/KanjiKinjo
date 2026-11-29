@@ -97,4 +97,6 @@ export type Status = {
   hasSnapshot: boolean;
   config: Config | null;
 };
-export type Group = "same" | "lookalikes" | "sameReading" | "similarReading";
+export type SynonymIndex = Record<string, number[]>;
+
+export type Group = "same" | "lookalikes" | "sameReading" | "similarReading" | "synonyms";

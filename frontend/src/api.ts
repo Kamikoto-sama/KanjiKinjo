@@ -62,15 +62,19 @@ const json = (body: unknown) => ({
   body: JSON.stringify(body),
 });
 
-export type DictionaryManifest = {
-  schemaVersion: number;
-  datasetVersion: string;
-  files: {
+export type DictionaryKind = "words" | "similar" | "kanji-meanings" | "synonyms";
+
+export type DictionaryFile = {
     path: string;
     bytes: number;
     sha256: string;
-      kind: "words" | "similar" | "kanji-meanings";
-  }[];
+    kind: DictionaryKind;
+};
+
+export type DictionaryManifest = {
+    schemaVersion: number;
+    datasetVersion: string;
+    files: DictionaryFile[];
   sources: { name: string; version: string; url: string; license: string }[];
 };
 

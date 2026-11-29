@@ -168,6 +168,7 @@ export default function WordPage({
             words={visibleWords}
             similar={dictionary.similar}
             kanjiMeanings={dictionary.kanjiMeanings}
+            synonyms={dictionary.synonyms}
             wordLink={wordLink}
             entryKey={location.key}
           />

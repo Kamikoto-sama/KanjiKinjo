@@ -12,7 +12,7 @@ from pathlib import Path
 
 from server.text import has_kanji, normalize_reading, normalize_spelling, word_id
 
-from .fetch_sources import KANJIDIC2_URL
+from .fetch_sources import KANJIDIC2_URL, WORDNET_ARCHIVE, WORDNET_URL, WORDNET_VERSION
 
 ROOT = Path(__file__).resolve().parent.parent
 SOURCES = ROOT / "data" / "sources"
@@ -110,6 +110,50 @@ def kanji_meanings(path: Path) -> tuple[str, dict[str, list[str]]]:
     return version, entries
 
 
+def synonyms(path: Path) -> dict:
+    synsets: dict[str, set[str]] = defaultdict(set)
+    with tarfile.open(path, "r:xz") as archive:
+        with archive.extractfile("wnja/LICENSE") as source:
+            license_text = source.read().decode("utf-8")
+        with archive.extractfile(f"wnja/wnja-{WORDNET_VERSION}.xml") as source:
+            for _, entry in ET.iterparse(source, events=("end",)):
+                if entry.tag == "LexicalEntry":
+                    lemma = entry.find("Lemma")
+                    forms = entry.findall("Form")
+                    readings = {
+                        normalize_reading(form.attrib["writtenForm"])
+                        for form in forms
+                        if form.get("script") in {"hira", "kana"}
+                    }
+                    spellings = {
+                        normalize_spelling(form.attrib["writtenForm"])
+                        for form in [lemma, *forms]
+                        if has_kanji(form.attrib["writtenForm"])
+                    }
+                    keys = {
+                        f"{spelling}\0{reading}"
+                        for spelling in spellings
+                        for reading in readings
+                        if reading
+                    }
+                    if keys:
+                        for sense in entry.findall("Sense"):
+                            if float(sense.get("confidenceScore", "1")) > 0.5:
+                                synsets[sense.attrib["synset"]].update(keys)
+                    entry.clear()
+                elif entry.tag == "Synset":
+                    entry.clear()
+
+    entries: dict[str, list[int]] = defaultdict(list)
+    for number, (_, words) in enumerate(sorted(synsets.items())):
+        if len(words) > 1:
+            for key in words:
+                entries[key].append(number)
+    if not entries:
+        raise ValueError("Japanese WordNet synonym entries are missing")
+    return {"entries": dict(sorted(entries.items())), "license": license_text}
+
+
 def write_part(name: str, kind: str, value: object) -> dict:
     path = OUTPUT / name
     with (
@@ -132,6 +176,8 @@ def build() -> None:
     version = source_version()
     kanjidic_path = SOURCES / "kanjidic2.xml.gz"
     kanjidic_version, meanings = kanji_meanings(kanjidic_path)
+    wordnet_path = SOURCES / WORDNET_ARCHIVE
+    synonym_data = synonyms(wordnet_path)
     OUTPUT.mkdir(parents=True, exist_ok=True)
     furigana = furigana_entries()
     seen: set[tuple[str, str]] = set()
@@ -155,6 +201,7 @@ def build() -> None:
         files.append(write_part(f"words-{len(files):03d}.json.gz", "words", chunk))
     files.append(write_part("similar.json.gz", "similar", similar_kanji()))
     files.append(write_part("kanji-meanings.json.gz", "kanji-meanings", meanings))
+    files.append(write_part("synonyms.json.gz", "synonyms", synonym_data))
     manifest = {
         "schemaVersion": 1,
         "datasetVersion": version,
@@ -194,6 +241,13 @@ def build() -> None:
                 "sha256": hashlib.sha256(
                     (SOURCES / "similar-kanji.tsv").read_bytes()
                 ).hexdigest(),
+            },
+            {
+                "name": "Japanese WordNet",
+                "version": WORDNET_VERSION,
+                "url": WORDNET_URL,
+                "license": "Japanese WordNet License",
+                "sha256": hashlib.sha256(wordnet_path.read_bytes()).hexdigest(),
             },
         ],
         "files": files,

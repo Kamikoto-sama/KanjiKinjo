@@ -9,7 +9,8 @@ A web app that helps you remember Japanese vocabulary by finding connections bet
 - Automatically sync from AnkiWeb or import an Anki export manually.
 - Search words by their Japanese spelling and see their readings with furigana. You can include words you haven't
   reviewed yet.
-- Explore words in your deck that share kanji, contain visually similar kanji, or have the same or similar readings.
+- Explore words in your deck that share kanji, contain visually similar kanji, have the same or similar readings, or are
+  synonyms.
 - Open a word’s page directly from an Anki card.
 - Offline use. Install as a web app in a supported browser and browse your last synced or imported deck offline after initial setup.
 
@@ -54,6 +55,7 @@ On a word’s page, **All** shows each related word once. Use the other tabs to 
 - **Lookalikes** shows words with visually similar kanji and displays the matching character pairs.
 - **Same reading** shows words with identical readings and different spellings and translations.
 - **Similar reading** shows words whose readings match after removing `う` and small `っ`, such as `交渉（こうしょう）` and `故障（こしょう）`.
+- **Synonyms** lists words in your deck that share a meaning in Japanese WordNet.
 
 ## Run locally
 
@@ -75,6 +77,10 @@ python3.13 -m scripts.build_dictionary
 ```
 
 To refresh the kanji meanings, remove `data/sources/kanjidic2.xml.gz` and rerun both commands.
+
+Rerun both commands before publishing an update with new or changed dictionaries. When KanjiKinjo finds dictionaries to
+download, it shows which features you can use if you skip them. Select **Open Dictionaries** to review the download, or
+**Skip for now** to keep using your deck. You can open **Dictionaries** from the deck menu later.
 
 ### Development server
 
@@ -117,7 +123,8 @@ KanjiKinjo stores your deck data, settings, and AnkiWeb session key in your brow
 ## Data sources and license
 
 KanjiKinjo uses JMdict for spellings and readings, JmdictFurigana for furigana annotations, KANJIDIC2 for English kanji
-meanings, and Kanji Database for visually similar kanji. The generated dictionary data are licensed under CC BY-SA 4.0.
-See [NOTICE](NOTICE) for attribution.
+meanings, and Kanji Database for visually similar kanji. These generated dictionary files are licensed under CC BY-SA
+4.0.
+The synonym file includes the Japanese WordNet license. See [NOTICE](NOTICE) for attribution.
 
 The KanjiKinjo software is licensed under the PolyForm Noncommercial License 1.0.0. See [LICENSE](LICENSE).

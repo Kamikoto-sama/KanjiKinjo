@@ -163,9 +163,11 @@ def dictionary_manifest():
 
 @app.get("/api/dictionary/{name}")
 def dictionary_file(name: str):
-    if name not in {item["path"] for item in manifest()["files"]}:
+    available = {item["path"] for item in manifest()["files"]}
+    path = DICTIONARY / name
+    if name not in available or not path.is_file():
         raise HTTPException(404, "Dictionary file not found")
-    return FileResponse(DICTIONARY / name, media_type="application/gzip")
+    return FileResponse(path, media_type="application/gzip")
 
 
 class FrontendFiles(StaticFiles):

@@ -1,6 +1,7 @@
 import Dexie, { type Table } from "dexie";
-import type { DictionaryManifest } from "./api";
-import type { AnkiAuth, CollectionData, Config, Correction, Snapshot, Status, } from "./types";
+import type { DictionaryFile, DictionaryKind, DictionaryManifest } from "./api";
+import { buildSnapshot } from "./snapshot";
+import type { AnkiAuth, CollectionData, Config, Correction, Snapshot, Status, SynonymIndex } from "./types";
 
 type StoredValue = { key: string; value: unknown };
 export type DictionaryWord = {
@@ -293,22 +294,116 @@ export function publishCorrectedSnapshot(
 }
 
 const dictionaryDownloadConcurrency = 4;
+const dictionaryKeys = {
+    similar: "similar",
+    "kanji-meanings": "kanjiMeanings",
+    synonyms: "synonyms",
+} as const;
+type DictionarySignatures = Partial<Record<DictionaryKind, string>>;
+type SynonymData = { entries: SynonymIndex; license: string };
 
-async function unpack(
-  path: string,
-  expectedHash: string,
-  signal: AbortSignal,
-): Promise<unknown> {
-  const response = await fetch(`/api/dictionary/${path}`, { signal });
-  if (!response.ok) throw new Error(`Dictionary download failed: ${path}`);
-  const data = await response.arrayBuffer();
+export type CachedDictionary = {
+    version: string | null;
+    similar: Record<string, string[]>;
+    kanjiMeanings: Record<string, string[]>;
+    synonyms: SynonymIndex | null;
+    signatures: DictionarySignatures;
+    installed: DictionaryKind[];
+    skipped: string | null;
+};
+
+export const emptyDictionary: CachedDictionary = {
+    version: null,
+    similar: {},
+    kanjiMeanings: {},
+    synonyms: null,
+    signatures: {},
+    installed: [],
+    skipped: null,
+};
+
+export async function readDictionary(): Promise<CachedDictionary> {
+    const [version, similar, kanjiMeanings, synonyms, signatures, skipped] =
+        await cache.values.bulkGet([
+            "dictionaryVersion",
+            dictionaryKeys.similar,
+            dictionaryKeys["kanji-meanings"],
+            dictionaryKeys.synonyms,
+            "dictionarySignatures",
+            "skippedDictionaries",
+        ]);
+    const installed: DictionaryKind[] = [];
+    if (version) installed.push("words");
+    if (similar) installed.push("similar");
+    if (kanjiMeanings) installed.push("kanji-meanings");
+    if (synonyms) installed.push("synonyms");
+    return {
+        version: value<string>(version),
+        similar: value<Record<string, string[]>>(similar) ?? {},
+        kanjiMeanings: value<Record<string, string[]>>(kanjiMeanings) ?? {},
+        synonyms: value<SynonymData>(synonyms)?.entries ?? null,
+        signatures: value<DictionarySignatures>(signatures) ?? {},
+        installed,
+        skipped: value<string>(skipped),
+    };
+}
+
+export type DictionaryDownload = {
+    files: DictionaryFile[];
+    signatures: DictionarySignatures;
+    key: string;
+};
+
+export function dictionaryDownload(
+    manifest: DictionaryManifest,
+    cached: CachedDictionary,
+): DictionaryDownload {
+    const groups = new Map<DictionaryKind, string[]>();
+    for (const { kind, path, sha256 } of manifest.files) {
+        if (kind !== "words" && !Object.hasOwn(dictionaryKeys, kind)) continue;
+        const files = groups.get(kind) ?? [];
+        files.push(`${path}:${sha256}`);
+        groups.set(kind, files);
+    }
+    const signatures: DictionarySignatures = {};
+    for (const [kind, files] of groups) {
+        const signature = files.sort().join("\n");
+        const saved = cached.signatures[kind];
+        if (cached.installed.includes(kind)) {
+            if (saved === signature) continue;
+            // Old caches have a dated words version and no file signatures.
+            if (!saved && cached.version === manifest.datasetVersion) continue;
+        }
+        signatures[kind] = signature;
+    }
+    return {
+        files: manifest.files.filter(({ kind }) => Boolean(signatures[kind])),
+        signatures,
+        key: JSON.stringify(Object.entries(signatures).sort(([left], [right]) =>
+            left.localeCompare(right),
+        )),
+    };
+}
+
+export async function skipDictionaryDownload(key: string) {
+    await cache.values.put({ key: "skippedDictionaries", value: key });
+}
+
+async function sha256(data: BufferSource): Promise<string> {
   const digest = await crypto.subtle.digest("SHA-256", data);
-  signal.throwIfAborted();
-  const hash = [...new Uint8Array(digest)]
+    return [...new Uint8Array(digest)]
     .map((byte) => byte.toString(16).padStart(2, "0"))
     .join("");
-  if (hash !== expectedHash)
-    throw new Error(`Dictionary checksum mismatch: ${path}`);
+}
+
+async function unpack(file: DictionaryFile, signal: AbortSignal): Promise<unknown> {
+    const response = await fetch(`/api/dictionary/${file.path}`, { signal, cache: "no-cache" });
+    if (!response.ok) throw new Error(`Dictionary download failed: ${file.path}`);
+    const data = await response.arrayBuffer();
+    const hash = await sha256(data);
+    signal.throwIfAborted();
+    if (hash !== file.sha256)
+        throw new Error(`Dictionary checksum mismatch: ${file.path}`);
   const decompressed = new Response(
     new Blob([data])
       .stream()
@@ -318,48 +413,39 @@ async function unpack(
 }
 
 export async function loadDictionary(
-  manifest: DictionaryManifest,
+    { files, signatures }: DictionaryDownload,
   signal: AbortSignal,
-  onProgress: (done: number, total: number) => void,
-): Promise<void> {
+    onProgress: (done: number) => void,
+): Promise<Snapshot | null> {
   signal.throwIfAborted();
-  const current = (await cache.values.get("dictionaryVersion"))?.value;
-  if (current === manifest.datasetVersion) return;
-  const similar: Record<string, string[]> = {};
-    const kanjiMeanings: Record<string, string[]> = {};
-  const { files } = manifest;
+    const original = await cache.values.get("dictionarySignatures");
+    const wordSignature = signatures.words;
+    const wordVersion = wordSignature
+        ? await sha256(new TextEncoder().encode(wordSignature))
+        : null;
+    const dataByKind = new Map<Exclude<DictionaryKind, "words">, object>();
   let done = 0;
-  for (
-    let start = 0;
-    start < files.length;
-    start += dictionaryDownloadConcurrency
-  ) {
+    for (let start = 0; start < files.length; start += dictionaryDownloadConcurrency) {
     signal.throwIfAborted();
     const controller = new AbortController();
     const batchSignal = AbortSignal.any([signal, controller.signal]);
-    const batch = files.slice(start, start + dictionaryDownloadConcurrency);
-    const downloads = batch.map((file) => ({
-      file,
-      data: unpack(file.path, file.sha256, batchSignal),
-    }));
+        const downloads = files.slice(start, start + dictionaryDownloadConcurrency)
+            .map((file) => ({ file, data: unpack(file, batchSignal) }));
     // Observe every rejection while consuming the downloads in manifest order.
     const settled = Promise.allSettled(downloads.map(({ data }) => data));
     try {
       for (const { file, data: download } of downloads) {
         const data = await download;
         signal.throwIfAborted();
-        if (file.kind === "words")
+          if (file.kind === "words" && wordVersion) {
           await cache.dictionaryWords.bulkPut(
-            (data as DictionaryWord[]).map((word) => ({
-              ...word,
-              datasetVersion: manifest.datasetVersion,
-            })),
+              (data as DictionaryWord[]).map((word) => ({ ...word, datasetVersion: wordVersion })),
           );
-        if (file.kind === "similar") Object.assign(similar, data);
-          if (file.kind === "kanji-meanings") Object.assign(kanjiMeanings, data);
+          } else if (file.kind !== "words") {
+              dataByKind.set(file.kind, Object.assign(dataByKind.get(file.kind) ?? {}, data));
+          }
         signal.throwIfAborted();
-        done += 1;
-        onProgress(done, files.length);
+          onProgress(++done);
       }
     } catch (error) {
       controller.abort();
@@ -367,42 +453,48 @@ export async function loadDictionary(
       throw error;
     }
   }
-  await cache.transaction(
-    "rw",
-    cache.values,
-    cache.dictionaryWords,
-    async () => {
-      signal.throwIfAborted();
-      await cache.values.bulkPut([
-        { key: "similar", value: similar },
-          { key: "kanjiMeanings", value: kanjiMeanings },
-        { key: "dictionaryVersion", value: manifest.datasetVersion },
-      ]);
-      signal.throwIfAborted();
-      await cache.dictionaryWords
-        .where("datasetVersion")
-        .notEqual(manifest.datasetVersion)
-        .delete();
-      signal.throwIfAborted();
-    },
-  );
-}
 
-export type CachedDictionary = {
-  version: string | null;
-  similar: Record<string, string[]>;
-    kanjiMeanings: Record<string, string[]>;
-};
+    for (; ;) {
+        signal.throwIfAborted();
+        const previous = wordVersion
+            ? await cache.transaction("r", cache.values, async () => ({
+                inputs: await readSnapshotInputs(),
+                snapshot: await cachedSnapshot(),
+            }))
+            : null;
+        let snapshot: Snapshot | null = null;
+        if (wordVersion && previous?.snapshot && previous.inputs.config && previous.inputs.collection) {
+            const { collection, config, corrections } = previous.inputs;
+            snapshot = await buildSnapshot(collection, config, corrections, wordVersion, lookupDictionary);
+            snapshot.syncedAt = previous.snapshot.syncedAt;
+        }
 
-export async function readDictionary(): Promise<CachedDictionary> {
-    const [version, similar, kanjiMeanings] = await cache.values.bulkGet([
-    "dictionaryVersion",
-    "similar",
-        "kanjiMeanings",
-  ]);
-  return {
-    version: value<string>(version),
-    similar: value<Record<string, string[]>>(similar) ?? {},
-      kanjiMeanings: value<Record<string, string[]>>(kanjiMeanings) ?? {},
-  };
+        const committed = await cache.transaction("rw", cache.values, cache.dictionaryWords, async () => {
+      signal.throwIfAborted();
+            const [previousVersion, previousSignatures] = await cache.values.bulkGet([
+                "dictionaryVersion", "dictionarySignatures",
+            ]);
+            const installed = value<DictionarySignatures>(previousSignatures) ?? {};
+            const before = value<DictionarySignatures>(original) ?? {};
+            for (const [kind, target] of Object.entries(signatures) as [DictionaryKind, string][]) {
+                if (installed[kind] !== before[kind] && installed[kind] !== target)
+                    throw new Error("Dictionaries changed in another tab. Reopen this page to retry.");
+            }
+            if (previous && !sameSnapshotInputs(await readSourceVersion(), previous.inputs.version))
+                return false;
+            const rows: StoredValue[] = [...dataByKind].map(([kind, data]) => ({
+                key: dictionaryKeys[kind], value: data,
+            }));
+            rows.push({ key: "dictionarySignatures", value: { ...installed, ...signatures } });
+            if (wordVersion) rows.push({ key: "dictionaryVersion", value: wordVersion });
+            if (snapshot) rows.push({ key: "snapshot", value: snapshot });
+            await cache.values.bulkPut(rows);
+            const oldVersion = value<string>(previousVersion);
+            if (wordVersion && oldVersion && oldVersion !== wordVersion)
+                await cache.dictionaryWords.where("datasetVersion").equals(oldVersion).delete();
+      signal.throwIfAborted();
+            return true;
+        });
+        if (committed) return snapshot;
+    }
 }

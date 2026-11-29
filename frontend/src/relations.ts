@@ -1,16 +1,18 @@
-import type { Group, RubyPart, Word } from "./types";
+import type { Group, RubyPart, SynonymIndex, Word } from "./types";
 
 export const groupOrder: Group[] = [
   "same",
   "lookalikes",
   "sameReading",
   "similarReading",
+  "synonyms",
 ];
 export const groupNames: Record<Group, string> = {
   same: "Same kanji",
   lookalikes: "Lookalikes",
   sameReading: "Same reading",
   similarReading: "Similar reading",
+  synonyms: "Synonyms",
 };
 
 export type Groups = Record<Group, Word[]>;
@@ -104,14 +106,17 @@ export function relatedGroups(
   selected: Word,
   words: Word[],
   similar: Record<string, string[]>,
+  synonyms: SynonymIndex | null,
 ): Groups {
   const groups: Groups = {
     same: [],
     lookalikes: [],
     sameReading: [],
     similarReading: [],
+    synonyms: [],
   };
   const selectedKanji = kanjiOf(selected);
+  const senses = new Set(synonyms?.[`${selected.spelling}\0${selected.reading}`]);
   const lookRanks = new Map<string, number>();
   for (const candidate of words) {
     if (candidate.wordId === selected.wordId) continue;
@@ -138,6 +143,13 @@ export function relatedGroups(
         normalizedReading(selected.reading)
     )
       groups.similarReading.push(candidate);
+    if (
+        senses.size &&
+        synonyms?.[`${candidate.spelling}\0${candidate.reading}`]?.some((sense) =>
+            senses.has(sense),
+        )
+    )
+      groups.synonyms.push(candidate);
   }
   groups.same.sort(
     (left, right) =>
@@ -161,6 +173,7 @@ export function uniqueGroups(groups: Groups): Groups {
     lookalikes: [],
     sameReading: [],
     similarReading: [],
+    synonyms: [],
   };
   for (const group of groupOrder) {
     result[group] = groups[group].filter((word) => {

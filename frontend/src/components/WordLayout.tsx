@@ -1,5 +1,6 @@
 import {
   ArrowLeftIcon,
+  BookOpenIcon,
   EllipsisIcon,
   EyeOff,
   ImportIcon,
@@ -170,6 +171,12 @@ export function WordLayout({
                 <DropdownMenuItem onSelect={() => navigate("/setup")}>
                   <SlidersHorizontal aria-hidden="true" />
                   Configure Deck &amp; fields
+                </DropdownMenuItem>
+                <DropdownMenuItem
+                    onSelect={() => navigate("/dictionaries", { state: { fromDeck: true } })}
+                >
+                  <BookOpenIcon aria-hidden="true"/>
+                  Dictionaries
                 </DropdownMenuItem>
                 {cardPath && (
                     <DropdownMenuItem

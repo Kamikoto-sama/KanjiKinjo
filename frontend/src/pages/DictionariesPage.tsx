@@ -1,66 +1,61 @@
-import { ArrowLeftIcon, ArrowRightIcon, BookOpenIcon, DownloadIcon, } from "lucide-react";
+import { ArrowLeftIcon, ArrowRightIcon, BookOpenIcon, DownloadIcon, TriangleAlert } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { useNavigate } from "react-router-dom";
-import { api, type DictionaryManifest } from "../api";
-import { type CachedDictionary, loadDictionary, readDictionary, } from "../cache";
+import { type CachedDictionary, type DictionaryDownload, loadDictionary, readDictionary } from "../cache";
 import { FormError } from "../components/FormError";
+import { Alert, AlertDescription, AlertTitle } from "../components/ui/alert";
 import { Button } from "../components/ui/button";
-import { Card, CardContent, CardFooter, CardHeader, } from "../components/ui/card";
-import { goBack } from "../navigation";
+import { Card, CardContent, CardFooter, CardHeader } from "../components/ui/card";
+import { dictionaryFeatures, pendingDictionaryKinds } from "../dictionaries";
+import type { Snapshot } from "../types";
 
-function formatDownloadSize(manifest: DictionaryManifest) {
-  const bytes = manifest.files.reduce((total, file) => total + file.bytes, 0);
+function formatDownloadSize(download: DictionaryDownload) {
+    const bytes = download.files.reduce((total, file) => total + file.bytes, 0);
   if (bytes >= 1_000_000) return `${Math.round(bytes / 100_000) / 10} MB`;
   return `${Math.ceil(bytes / 1_000)} KB`;
 }
 
 export function DictionariesPage({
-  ready,
+                                     installed,
+                                     download,
+                                     checkError,
+                                     onRetryCheck,
   onReady,
+                                     onContinue,
+                                     onSkip,
+                                     onBack,
+                                     returnsToDeck,
 }: {
-  ready: boolean;
-  onReady: (dictionary: CachedDictionary) => void;
+    installed: boolean;
+    download: DictionaryDownload | null;
+    checkError: string;
+    onRetryCheck: () => void;
+    onReady: (dictionary: CachedDictionary, snapshot: Snapshot | null) => void;
+    onContinue: () => void;
+    onSkip: () => Promise<void>;
+    onBack: () => void;
+    returnsToDeck: boolean;
 }) {
-  const navigate = useNavigate();
-  const [manifest, setManifest] = useState<DictionaryManifest | null>(null);
-  const [detailsAttempt, setDetailsAttempt] = useState(0);
   const [error, setError] = useState("");
   const [completed, setCompleted] = useState<number | null>(null);
   const downloadRequest = useRef<AbortController | null>(null);
   const downloading = completed !== null;
-  const checkingSize = !ready && !manifest && !error;
-
-  useEffect(() => {
-    if (ready) return;
-    const controller = new AbortController();
-    void api
-      .manifest(controller.signal)
-      .then((details) => {
-        if (controller.signal.aborted) return;
-        if (details.datasetVersion === "unavailable")
-          throw new Error("Dictionaries are unavailable on the server.");
-        setManifest(details);
-      })
-      .catch((reason) => {
-        if (!controller.signal.aborted)
-          setError(reason instanceof Error ? reason.message : "Try again.");
-      });
-    return () => controller.abort();
-  }, [detailsAttempt, ready]);
+    const hasDownloads = Boolean(download?.files.length);
+    const ready = installed && Boolean(download) && !hasDownloads;
+    const checkingSize = !download && !checkError;
 
   useEffect(() => () => downloadRequest.current?.abort(), []);
 
-  async function download(details: DictionaryManifest) {
+    async function startDownload(details: DictionaryDownload) {
     if (downloadRequest.current) return;
     const controller = new AbortController();
     downloadRequest.current = controller;
     setError("");
     setCompleted(0);
     try {
-      await loadDictionary(details, controller.signal, setCompleted);
+        const snapshot = await loadDictionary(details, controller.signal, setCompleted);
       const dictionary = await readDictionary();
       controller.signal.throwIfAborted();
-      onReady(dictionary);
+        onReady(dictionary, snapshot);
     } catch (reason) {
       if (!controller.signal.aborted)
         setError(reason instanceof Error ? reason.message : "Try again.");
@@ -70,23 +65,31 @@ export function DictionariesPage({
     }
   }
 
+    async function skip() {
+        downloadRequest.current?.abort();
+        setCompleted(null);
+        try {
+            await onSkip();
+        } catch {
+            setError("Could not save your choice. Try again.");
+        }
+    }
+
   function handleAction() {
     if (downloading || checkingSize) return;
-    if (ready) navigate("/setup", { replace: true });
-    else if (manifest) void download(manifest);
-    else {
-      setError("");
-      setDetailsAttempt((attempt) => attempt + 1);
-    }
+      if (ready) onContinue();
+      else if (hasDownloads && download) void startDownload(download);
+      else onRetryCheck();
   }
 
   let action = "Download";
-  if (ready) action = "Continue to deck setup";
+    if (ready) action = returnsToDeck ? "Continue to deck" : "Continue to deck setup";
   else if (downloading) action = "Downloading…";
-  else if (error) action = manifest ? "Retry download" : "Retry";
+    else if (error) action = "Retry download";
+    else if (checkError) action = "Retry";
 
   let downloadSize = "Unavailable";
-  if (manifest) downloadSize = `About ${formatDownloadSize(manifest)}`;
+    if (hasDownloads && download) downloadSize = `About ${formatDownloadSize(download)}`;
   else if (ready) downloadSize = "Already downloaded";
   else if (checkingSize) downloadSize = "Checking…";
 
@@ -100,7 +103,8 @@ export function DictionariesPage({
             aria-label="Back"
             onClick={() => {
               downloadRequest.current?.abort();
-              goBack(navigate, "/import");
+                if (installed && !ready) void skip();
+                else onBack();
             }}
           >
             <ArrowLeftIcon className="size-5" aria-hidden="true" />
@@ -123,48 +127,60 @@ export function DictionariesPage({
                 </h2>
                 <p className="mt-2 mb-0 text-sm leading-relaxed text-muted-foreground">
                   KanjiKinjo uses dictionary data for readings, furigana,
-                  kanji meanings, and visually similar kanji. The data
+                    kanji meanings, visually similar kanji, and synonyms. The data
                   is stored on this device for offline use.
                 </p>
               </div>
             </div>
+
+              {installed && hasDownloads && download && (
+                  <Alert variant="warning">
+                      <TriangleAlert aria-hidden="true"/>
+                      <AlertTitle>Dictionary downloads available</AlertTitle>
+                      <AlertDescription>
+                          {pendingDictionaryKinds(download).map((kind) => dictionaryFeatures[kind].name).join(", ")}
+                      </AlertDescription>
+                  </Alert>
+              )}
 
             <Card className="gap-3 p-4 sm:p-5">
               <dl className="m-0 flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 text-sm">
                 <dt className="text-muted-foreground">Download size</dt>
                 <dd className="m-0 font-medium tabular-nums">{downloadSize}</dd>
               </dl>
-              {downloading && manifest && (
+                {downloading && download && (
                 <div className="grid gap-2 border-t border-border pt-3 [border-top-style:solid]">
                   <progress
                     className="h-2 w-full accent-primary"
                     aria-label="Dictionary download"
                     value={completed}
-                    max={manifest.files.length || 1}
+                    max={download.files.length || 1}
                   />
                   <p
                     className="m-0 text-xs text-muted-foreground"
                     role="status"
                   >
-                    {completed} of {manifest.files.length} files downloaded
+                      {completed} of {download.files.length} files downloaded
                   </p>
                 </div>
               )}
-              {ready && manifest && (
+                {ready && (
                 <p className="m-0 text-sm text-muted-foreground" role="status">
                   Dictionaries are ready to use.
                 </p>
               )}
-              {error && (
-                <FormError
-                  message={`${manifest ? "Could not load dictionaries" : "Could not check download size"}. ${error}`}
-                />
-              )}
+                {checkError && <FormError message={`Could not check dictionaries. ${checkError}`}/>}
+                {error && <FormError message={`Could not load dictionaries. ${error}`}/>}
             </Card>
           </section>
         </CardContent>
 
-        <CardFooter className="setup-footer">
+          <CardFooter className="setup-footer gap-2">
+              {installed && !ready && (
+                  <Button variant="outline" size="lg" onClick={() => void skip()}>
+                      Skip for now
+                  </Button>
+              )}
           <Button
             className="ml-auto w-full aria-disabled:cursor-not-allowed aria-disabled:opacity-50 sm:w-auto"
             size="lg"

@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { LinkProps } from "react-router-dom";
 import { groupNames, groupOrder, kanjiOf, readingOf, relatedGroups, uniqueGroups, } from "../relations";
-import type { Group, Word } from "../types";
+import type { Group, SynonymIndex, Word } from "../types";
 import { RelatedWordList } from "./RelatedWordList";
 import { RubyText } from "./RubyText";
 import { Badge } from "./ui/badge";
@@ -16,7 +16,8 @@ export function WordRelations({
   word,
   words,
   similar,
-                                kanjiMeanings,
+                                  kanjiMeanings,
+                                  synonyms,
   wordLink,
   entryKey,
 }: {
@@ -24,6 +25,7 @@ export function WordRelations({
   words: Word[];
   similar: Record<string, string[]>;
   kanjiMeanings: Record<string, string[]>;
+    synonyms: SynonymIndex | null;
   wordLink: (word: Word) => LinkProps;
   entryKey: string;
 }) {
@@ -43,8 +45,8 @@ export function WordRelations({
   const relationPages = useRef<HTMLDivElement>(null);
   const relationScrollTimer = useRef<number | undefined>(undefined);
   const groups = useMemo(
-    () => relatedGroups(word, words, similar),
-    [word, words, similar],
+      () => relatedGroups(word, words, similar, synonyms),
+      [word, words, similar, synonyms],
   );
   const allGroups = useMemo(() => uniqueGroups(groups), [groups]);
   const allCount = groupOrder.reduce(

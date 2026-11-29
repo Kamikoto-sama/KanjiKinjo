@@ -31,3 +31,12 @@ https://creativecommons.org/licenses/by-sa/4.0/
   https://github.com/uball/kanji-db-data/blob/main/ATTRIBUTION.md
 
 The resulting dictionary data are distributed under CC BY-SA 4.0.
+
+Japanese WordNet (v2.1), © 2009–2011 NICT, 2012–2015 Francis Bond,
+2016–2017 Francis Bond and Takayuki Kuribayashi, 2018–2020 Francis Bond,
+2021–2026 Francis Bond and Takayuki Kuribayashi.
+https://bond-lab.github.io/wnja/index.en.html
+
+KanjiKinjo builds a synonym index from Japanese WordNet spellings, readings,
+and sense memberships. The generated synonyms.json.gz includes the full
+Japanese WordNet license from the release archive.

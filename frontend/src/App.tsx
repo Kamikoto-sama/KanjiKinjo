@@ -1,16 +1,21 @@
 import { liveQuery } from "dexie";
-import { lazy, Suspense, useCallback, useEffect, useRef, useState, } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, } from "react";
 import { BrowserRouter, Navigate, Outlet, Route, Routes, useLocation, useNavigate, } from "react-router-dom";
 import { toast } from "sonner";
-import { api, type SyncResult, waitForJob } from "./api";
+import { api, type DictionaryManifest, type SyncResult, waitForJob } from "./api";
 import {
-  cache,
-  type CachedDictionary,
-  readShowUnstudiedWords,
-  readStartup,
-  replaceCollection,
-  saveShowUnstudiedWords,
+    cache,
+    type CachedDictionary,
+    dictionaryDownload,
+    emptyDictionary,
+    readShowUnstudiedWords,
+    readStartup,
+    replaceCollection,
+    saveShowUnstudiedWords,
+    skipDictionaryDownload,
 } from "./cache";
+import { goBack } from "./navigation";
+import { DictionaryDownloadDialog } from "./components/DictionaryDownloadDialog";
 import { LoadingScreen } from "./components/LoadingScreen";
 import { SyncResultsDialog } from "./components/SyncResultsDialog";
 import { Empty, EmptyHeader, EmptyTitle } from "./components/ui/empty";
@@ -29,7 +34,7 @@ const SearchPage = lazy(() => import("./pages/SearchPage"));
 
 function Application() {
   const navigate = useNavigate();
-  const { pathname } = useLocation();
+    const { pathname, state } = useLocation();
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
   const [status, setStatus] = useState<Status | null>(null);
   const [collectionId, setCollectionId] = useState<string | null>(null);
@@ -48,11 +53,19 @@ function Application() {
   const collectionEpoch = useRef(0);
   const automaticSyncStarted = useRef(false);
   const hasCollection = Boolean(status?.hasCollection);
-  const [dictionary, setDictionary] = useState<CachedDictionary>({
-    version: null,
-    similar: {},
-      kanjiMeanings: {},
-  });
+    const [dictionary, setDictionary] = useState<CachedDictionary>(emptyDictionary);
+    const [manifest, setManifest] = useState<DictionaryManifest | null>(null);
+    const [manifestError, setManifestError] = useState("");
+    const [manifestAttempt, setManifestAttempt] = useState(0);
+    const checkManifest = hasCollection && (Boolean(dictionary.version) || pathname === "/dictionaries");
+    const download = useMemo(
+        () => manifest && dictionaryDownload(manifest, dictionary),
+        [manifest, dictionary],
+    );
+    const showDictionaryOffer = Boolean(
+        download?.files.length && download.key !== dictionary.skipped,
+    );
+    const dictionaryRoute = state as { fromDeck?: boolean } | null;
   const [syncIssues, setSyncIssues] = useState<{
     unresolvedCount: number;
     duplicateCount: number;
@@ -148,6 +161,44 @@ function Application() {
     };
   }, [startupAttempt]);
 
+    useEffect(() => {
+        if (!checkManifest) return;
+        const controller = new AbortController();
+        setManifestError("");
+        void api.manifest(AbortSignal.any([controller.signal, AbortSignal.timeout(6000)]))
+            .then((details) => {
+                if (controller.signal.aborted) return;
+                if (details.datasetVersion === "unavailable")
+                    throw new Error("Dictionaries are unavailable on the server.");
+                setManifest(details);
+            })
+            .catch((reason) => {
+                if (!controller.signal.aborted)
+                    setManifestError(reason instanceof Error ? reason.message : "Try again.");
+            });
+        return () => controller.abort();
+    }, [checkManifest, manifestAttempt]);
+
+    function leaveDictionaries(next: string) {
+        if (dictionaryRoute?.fromDeck || next === "/import") {
+            goBack(navigate, next);
+        } else {
+            navigate(next, { replace: true });
+        }
+    }
+
+    async function rememberDictionarySkip() {
+        if (download?.files.length) {
+            await skipDictionaryDownload(download.key);
+            setDictionary((current) => ({ ...current, skipped: download.key }));
+        }
+    }
+
+    async function declineDictionaries() {
+        await rememberDictionarySkip();
+        leaveDictionaries(snapshot ? "/search" : "/setup");
+    }
+
   useEffect(() => {
     if (startup !== "ready") return;
     const subscription = liveQuery(readShowUnstudiedWords).subscribe({
@@ -177,7 +228,7 @@ function Application() {
       !status?.hasAnkiSession ||
       !status.config ||
       !navigator.onLine ||
-      pathname === "/dictionaries" ||
+        (pathname === "/dictionaries" || showDictionaryOffer) ||
       automaticSyncStarted.current ||
       !needsSync
     )
@@ -192,7 +243,7 @@ function Application() {
     ).catch(() => {
       automaticSyncStarted.current = false;
     });
-  }, [dictionary.version, pathname, status, snapshot, syncDeck]);
+  }, [dictionary.version, pathname, showDictionaryOffer, status, snapshot, syncDeck]);
 
   if (startup === "loading") return <LoadingScreen />;
   if (startup === "error") {
@@ -254,8 +305,18 @@ function Application() {
           element={
             hasCollection ? (
               <DictionariesPage
-                ready={Boolean(dictionary.version)}
-                onReady={setDictionary}
+                  installed={Boolean(dictionary.version)}
+                  download={download}
+                  checkError={manifestError}
+                  onRetryCheck={() => setManifestAttempt((attempt) => attempt + 1)}
+                  onReady={(next, refreshedSnapshot) => {
+                      setDictionary(next);
+                      if (refreshedSnapshot) setSnapshot(refreshedSnapshot);
+                  }}
+                  onContinue={() => leaveDictionaries(snapshot ? "/search" : "/setup")}
+                  onSkip={declineDictionaries}
+                  onBack={() => leaveDictionaries("/import")}
+                  returnsToDeck={Boolean(snapshot || dictionaryRoute?.fromDeck)}
               />
             ) : (
               <Navigate to="/import" replace />
@@ -267,7 +328,23 @@ function Application() {
             hasCollection && !dictionary.version ? (
               <Navigate to="/dictionaries" replace />
             ) : (
-              <Outlet />
+                <>
+                    <Outlet/>
+                    {hasCollection && showDictionaryOffer && download && (
+                        <DictionaryDownloadDialog
+                            download={download}
+                            installed={dictionary.installed}
+                            onSkip={() => {
+                                void rememberDictionarySkip().catch(() =>
+                                    toast.error("Could not save your choice. Try again."),
+                                );
+                            }}
+                            onOpenDictionaries={() =>
+                                navigate("/dictionaries", { state: { fromDeck: true } })
+                            }
+                        />
+                    )}
+                </>
             )
           }
         >

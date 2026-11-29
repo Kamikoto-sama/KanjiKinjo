@@ -68,8 +68,20 @@ function snapshot(name: string, words: Snapshot["words"] = []): Snapshot {
 }
 
 async function mockManifest(page: Page) {
+    const body = gzipSync("[]");
+    await page.route("**/api/dictionary/fixture-words.json.gz", (route) =>
+        route.fulfill({ body }),
+    );
   await page.route("**/api/dictionary/manifest", (route) =>
-    route.fulfill({ json: { datasetVersion: "fixture", files: [] } }),
+      route.fulfill({
+          json: {
+              datasetVersion: "fixture",
+              files: [{
+                  path: "fixture-words.json.gz", kind: "words",
+                  bytes: body.length, sha256: createHash("sha256").update(body).digest("hex"),
+              }],
+          },
+      }),
   );
 }
 
@@ -359,7 +371,7 @@ test("dictionary download starts on demand, cancels on Back, and waits for Conti
   });
   await expect(continueSetup).toBeVisible();
   await expect(page).toHaveURL(/\/dictionaries$/);
-  expect(await stored(page, "dictionaryVersion")).toBe("fixture");
+    expect(await stored(page, "dictionaryVersion")).toMatch(/^[a-f0-9]{64}$/);
   expect(await stored(page, "similar")).toEqual({ 転: ["伝"] });
     expect(await stored(page, "kanjiMeanings")).toEqual({ 転: ["revolve"] });
   await continueSetup.click();
@@ -961,8 +973,163 @@ test("the word page shows downloaded English meanings for the selected kanji off
     await expect(page.getByText("Same kanji: 活 (0)", { exact: true })).toBeVisible();
     await select.click();
     await expect(meanings).toBeVisible();
-    await page.getByRole("button", { name: "Clear ×" }).click();
+    await page.getByRole("button", { name: "Clear", exact: true }).click();
     await expect(meanings).toHaveCount(0);
+});
+
+test("existing decks can skip and later download missing dictionaries", async ({
+                                                                                   page,
+                                                                                   context,
+                                                                               }) => {
+    const [selected, synonym, otherReading, unstudied] = [
+        ["辞書", "じしょ", "dictionary"],
+        ["辞典", "じてん", "lexicon"],
+        ["辞典", "ことばてん", "other reading"],
+        ["字引", "じびき", "wordbook"],
+    ].map(([spelling, reading, translation], index) => ({
+        wordId: `word-${index}`,
+        noteIds: [String(index)],
+        spelling,
+        reading,
+        ruby: null,
+        translations: [translation],
+        match: "dictionary" as const,
+    }));
+    const studied = [selected, synonym, otherReading];
+    await seed(page, {
+        collection: collection("Study"),
+        config,
+        snapshot: {
+            ...snapshot("Study", studied),
+            includingUnstudied: {
+                words: [...studied, { ...unstudied, unstudied: true }],
+                unresolved: [],
+            },
+        },
+    });
+    const missingFiles = [
+        {
+            kind: "synonyms", path: "synonyms.json.gz", body: gzipSync(JSON.stringify({
+                entries: { "辞書\0じしょ": [1], "辞典\0じてん": [1], "字引\0じびき": [1] },
+                license: "Fixture",
+            }))
+        },
+        { kind: "kanji-meanings", path: "kanji-meanings.json.gz", body: gzipSync('{"辞":["word"]}') },
+    ];
+    const files = [
+        { kind: "words", path: "existing-words.json.gz", body: gzipSync("[]") },
+        ...missingFiles,
+    ];
+    await page.route("**/api/dictionary/manifest", (route) =>
+        route.fulfill({
+            json: {
+                datasetVersion: "fixture",
+                files: files.map(({ kind, path, body }) => ({
+                    kind, path, bytes: body.length, sha256: createHash("sha256").update(body).digest("hex"),
+                })),
+            }
+        }),
+    );
+    const requests: string[] = [];
+    let available = false;
+    for (const { path, body } of files) {
+        await page.route(`**/api/dictionary/${path}`, (route) => {
+            requests.push(path);
+            return route.fulfill(!available && path === "synonyms.json.gz" ? { status: 404 } : { body });
+        });
+    }
+    const wordPath = `/word?${new URLSearchParams({
+        spelling: selected.spelling, reading: selected.reading,
+    })}`;
+    const tab = page.getByRole("tab", { name: /^Synonyms/ });
+    await page.goto(wordPath);
+    const offer = page.getByRole("alertdialog", { name: "Dictionary downloads available" });
+    await expect(offer).toBeVisible();
+    await expect(page).toHaveURL(wordPath);
+    await expect(offer).toContainText("The Synonyms tab stays hidden.");
+    await expect(offer).toContainText("English kanji meanings stay hidden.");
+    expect(requests).toEqual([]);
+    await offer.getByRole("button", { name: "Skip for now" }).click();
+    await expect(offer).toHaveCount(0);
+    await expect(page).toHaveURL(wordPath);
+    await expect(page.getByText("dictionary", { exact: true })).toBeVisible();
+    await expect(tab).toHaveCount(0);
+    await page.reload();
+    await expect(page.getByText("dictionary", { exact: true })).toBeVisible();
+    expect(requests).toEqual([]);
+
+    await page.getByRole("button", { name: "Open menu" }).click();
+    await page.getByRole("menuitem", { name: "Dictionaries", exact: true }).click();
+    await expect(page).toHaveURL(/\/dictionaries$/);
+    await expect(page.getByText("About 1 KB")).toBeVisible();
+    await page.getByRole("button", { name: "Download", exact: true }).click();
+    await expect(page.getByText(/Could not load dictionaries/)).toBeVisible();
+    expect(await stored(page, "synonyms")).toBeUndefined();
+    expect(await stored(page, "kanjiMeanings")).toBeUndefined();
+    available = true;
+    await page.getByRole("button", { name: "Retry download" }).click();
+    await page.getByRole("button", { name: "Continue to deck", exact: true }).click();
+    await expect(page).toHaveURL(wordPath);
+    expect(new Set(requests)).toEqual(new Set(missingFiles.map(({ path }) => path)));
+    expect(await stored(page, "kanjiMeanings")).toEqual({ 辞: ["word"] });
+
+    await tab.click();
+    const panel = page.getByRole("tabpanel");
+    await expect(panel.getByText("lexicon", { exact: true })).toBeVisible();
+    await expect(panel.getByText("other reading", { exact: true })).toHaveCount(0);
+    await expect(panel.getByText("wordbook", { exact: true })).toHaveCount(0);
+    expect(await stored(page, "dictionaryVersion")).toBe("fixture");
+
+    // Vite serves the shell in this suite, so block API requests for the reload.
+    await page.route("**/api/dictionary/**", (route) => route.abort());
+    await page.reload();
+    await expect(tab).toBeVisible();
+    await context.setOffline(true);
+    await tab.click();
+    await expect(panel.getByText("lexicon", { exact: true })).toBeVisible();
+    await page.getByRole("button", { name: "Open menu" }).click();
+    await page.getByRole("menuitemcheckbox", { name: "Show unstudied words" }).click();
+    await expect(panel.getByText("wordbook", { exact: true })).toBeVisible();
+});
+
+test("updating the words dictionary refreshes the saved deck locally", async ({ page }) => {
+    const old = snapshot("Study", [{
+        wordId: "old-factory", noteIds: [missing.id], spelling: "工場",
+        reading: "こうば", ruby: null, translations: ["factory"], match: "dictionary",
+    }]);
+    await seed(page, { collection: collection("Study", [missing]), config, snapshot: old });
+    const path = "updated-words.json.gz";
+    const word = {
+        wordId: "updated-factory", spelling: "工場", reading: "こうじょう",
+        ruby: [{ text: "工", reading: "こう" }, { text: "場", reading: "じょう" }],
+    };
+    const body = gzipSync(JSON.stringify([word]));
+    await page.route("**/api/dictionary/manifest", (route) =>
+        route.fulfill({
+            json: {
+                datasetVersion: "updated",
+                files: [{
+                    path, kind: "words", bytes: body.length,
+                    sha256: createHash("sha256").update(body).digest("hex"),
+                }],
+            }
+        }),
+    );
+    await page.route(`**/api/dictionary/${path}`, (route) => route.fulfill({ body }));
+    await page.goto("/search");
+    const offer = page.getByRole("alertdialog", { name: "Dictionary downloads available" });
+    await expect(offer).toContainText("Words and furigana");
+    await expect(offer).toContainText("Your saved version stays in use.");
+    await expect(page).toHaveURL(/\/search$/);
+    await offer.getByRole("button", { name: "Open Dictionaries" }).click();
+    await expect(page).toHaveURL(/\/dictionaries$/);
+    await page.getByRole("button", { name: "Download", exact: true }).click();
+    await page.getByRole("button", { name: "Continue to deck", exact: true }).click();
+    await expect(page).toHaveURL(/\/search$/);
+    const refreshed = await stored<Snapshot>(page, "snapshot");
+    expect(refreshed?.words).toMatchObject([word]);
+    expect(refreshed?.syncedAt).toBe(old.syncedAt);
+    expect(refreshed?.datasetVersion).toBe(await stored(page, "dictionaryVersion"));
 });
 
 test("search Back, related-word pagination, swipe and menu focus work together", async ({
