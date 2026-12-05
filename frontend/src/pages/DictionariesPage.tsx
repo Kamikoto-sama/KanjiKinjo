@@ -5,6 +5,7 @@ import { FormError } from "../components/FormError";
 import { Alert, AlertDescription, AlertTitle } from "../components/ui/alert";
 import { Button } from "../components/ui/button";
 import { Card, CardContent, CardFooter, CardHeader } from "../components/ui/card";
+import { Spinner } from "../components/ui/spinner";
 import { dictionaryFeatures, pendingDictionaryKinds } from "../dictionaries";
 import type { Snapshot } from "../types";
 
@@ -175,20 +176,28 @@ export function DictionariesPage({
           </section>
         </CardContent>
 
-          <CardFooter className="setup-footer gap-2">
+          <CardFooter className="setup-footer">
               {installed && !ready && (
-                  <Button variant="outline" size="lg" onClick={() => void skip()}>
+                  <Button
+                      variant="outline"
+                      size="lg"
+                      className="grow max-sm:px-3 sm:grow-0"
+                      onClick={() => void skip()}
+                  >
                       Skip for now
                   </Button>
               )}
           <Button
-            className="ml-auto w-full aria-disabled:cursor-not-allowed aria-disabled:opacity-50 sm:w-auto"
+              className="ml-auto grow aria-busy:bg-accent aria-busy:text-foreground aria-disabled:cursor-not-allowed max-sm:has-[>svg]:px-3 sm:grow-0"
             size="lg"
             onClick={handleAction}
             disabled={checkingSize}
+              aria-busy={downloading}
             aria-disabled={downloading}
           >
-            {ready ? (
+              {downloading ? (
+                  <Spinner aria-hidden="true"/>
+              ) : ready ? (
               <ArrowRightIcon aria-hidden="true" />
             ) : (
               <DownloadIcon aria-hidden="true" />
