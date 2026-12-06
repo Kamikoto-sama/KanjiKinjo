@@ -108,14 +108,23 @@ export async function readCollection() {
 }
 
 export async function readSyncSource() {
-  const [auth, version] = await cache.values.bulkGet([
+    const [auth, version, config] = await cache.values.bulkGet([
     "auth",
     "collectionVersion",
+        "config",
   ]);
   return {
     auth: value<AnkiAuth>(auth),
+      config: value<Config>(config),
     version: value<CollectionVersion>(version) ?? legacyVersion,
   };
+}
+
+export function readDeckSource() {
+    return cache.transaction("r", cache.values, async () => {
+        const [source, collection] = await Promise.all([readSyncSource(), readCollection()]);
+        return { ...source, collection };
+    });
 }
 
 export async function readSnapshotInputs() {
@@ -230,6 +239,33 @@ export function saveSyncedCollection(
     ]);
       return { previousSnapshot, showUnstudied };
   });
+}
+
+export function saveSelectedDeck(
+    downloaded: CollectionData,
+    auth: AnkiAuth,
+    source: CollectionVersion,
+) {
+    return cache.transaction("rw", cache.values, async () => {
+        const { version } = await readSyncSource();
+        if (!sameCollectionContent(version, source)) return null;
+        const collection = await readCollection();
+        if (!collection) return null;
+
+        // Keep the data behind the active snapshot during deck setup.
+        const updated: CollectionData = {
+            ...collection,
+            noteTypes: { ...downloaded.noteTypes, ...collection.noteTypes },
+            studiedNotes: { ...downloaded.studiedNotes, ...collection.studiedNotes },
+            unstudiedNotes: { ...downloaded.unstudiedNotes, ...collection.unstudiedNotes },
+        };
+        await cache.values.bulkPut([
+            { key: "collection", value: updated },
+            { key: "auth", value: auth },
+            { key: "collectionVersion", value: { ...version, inputs: version.inputs + 1 } },
+        ]);
+        return updated;
+    });
 }
 
 export function saveConfigAndSnapshot(

@@ -76,7 +76,7 @@ async function wordId(spelling: string, reading: string): Promise<string> {
   return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
-function deckIds(collection: CollectionData, config: Config): number[] {
+export function deckIds(collection: CollectionData, config: Pick<Config, "deckId" | "includeChildren">): number[] {
   const selected = collection.decks.find((deck) => deck.id === config.deckId);
   if (!selected) throw new Error("Deck not found");
   return collection.decks.filter((deck) => deck.id === selected.id ||
@@ -88,7 +88,7 @@ export function collectionDecks(collection: CollectionData) {
 }
 
 export function collectionNoteTypes(collection: CollectionData, deckId: number, includeChildren: boolean): NoteType[] {
-  const ids = deckIds(collection, { deckId, includeChildren, mappings: {} });
+    const ids = deckIds(collection, { deckId, includeChildren });
   const merged = new Map<number, NoteType>();
   for (const id of ids) for (const item of collection.noteTypes[String(id)] || []) {
     const prior = merged.get(item.id);

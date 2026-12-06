@@ -178,12 +178,15 @@ test("the home route opens import until setup is complete", async ({ page }) => 
   ).toBeVisible();
 });
 
-test("login retries a lost result response and opens the new setup without reloading", async ({
+test("login opens setup with only deck names and loads notes after a selection", async ({
   page,
 }) => {
   await mockManifest(page);
   let posts = 0;
   let reads = 0;
+    const decks = [{ id: 2, name: "Signed-in deck" }, { id: 4, name: "Other deck" }];
+    const requestedDecks: unknown[] = [];
+    const finishDownload = Promise.withResolvers<void>();
   await page.route("**/api/anki/login", async (route) => {
     posts++;
     await route.fulfill({ json: { jobId: "login" } });
@@ -200,9 +203,22 @@ test("login retries a lost result response and opens the new setup without reloa
       await route.fulfill({
         json: {
           status: "complete",
-          result: { auth, collection: collection("Signed-in deck") },
+            result: { auth, decks },
         },
       });
+  });
+    await page.route("**/api/anki/sync", (route) => {
+        requestedDecks.push(route.request().postDataJSON());
+        return route.fulfill({ json: { jobId: "selected-deck" } });
+    });
+    await page.route("**/api/jobs/selected-deck", async (route) => {
+        await finishDownload.promise;
+        await route.fulfill({
+            json: {
+                status: "complete",
+                result: { auth, collection: { ...collection("Signed-in deck"), decks } },
+            }
+        });
   });
   await page.goto("/login");
   await page.evaluate(() => {
@@ -219,7 +235,28 @@ test("login retries a lost result response and opens the new setup without reloa
   await expect(
     page.getByRole("option", { name: "Signed-in deck" }),
   ).toBeAttached();
-  await expect(page.getByLabel("Deck", { exact: true })).toHaveValue("0");
+    await expect(page.getByRole("option", { name: "Other deck" })).toBeAttached();
+    const deck = page.getByLabel("Deck", { exact: true });
+    await expect(deck).toHaveValue("0");
+    expect(await stored<CollectionData>(page, "collection")).toMatchObject({
+        decks, noteTypes: {}, studiedNotes: {},
+    });
+    expect(requestedDecks).toEqual([]);
+    await deck.selectOption("2");
+    try {
+        await expect(page.getByRole("status").filter({ hasText: "Loading deck" })).toBeVisible();
+    } finally {
+        finishDownload.resolve();
+    }
+    await expect(page.getByText("0 of 1 types ready")).toBeVisible();
+    expect((await stored<CollectionData>(page, "collection"))?.studiedNotes).toEqual({ "2": [resolved] });
+    await page.getByLabel("Reading / furigana").selectOption("Reading");
+    await page.getByRole("button", { name: "Save fields" }).click();
+    await page.getByRole("button", { name: "Continue", exact: true }).click();
+    await expect(page).toHaveURL(/\/search$/);
+    await page.getByRole("searchbox").fill("転勤");
+    await expect(page.getByRole("link", { name: /job transfer/ })).toBeVisible();
+    expect(requestedDecks).toEqual([{ ...auth, deckId: 2, includeChildren: true }]);
   expect(await page.locator("html").getAttribute("data-same-document")).toBe(
     "yes",
   );
@@ -413,6 +450,7 @@ test("the home route shows background sync while an older snapshot stays usable"
     const finishSync = Promise.withResolvers<void>();
   await page.route("**/api/anki/sync", async (route) => {
     jobs++;
+      expect(route.request().postDataJSON()).toEqual({ ...auth, deckId: 2, includeChildren: true });
     await route.fulfill({ json: { jobId: "automatic" } });
   });
     await page.route("**/api/jobs/automatic", async (route) => {

@@ -1,9 +1,4 @@
-import {
-  Card,
-  CardContent,
-  CardFooter,
-  CardHeader,
-} from "../components/ui/card";
+import { Card, CardContent, CardFooter, CardHeader, } from "../components/ui/card";
 import { Field, FieldGroup, FieldLabel } from "../components/ui/field";
 import { Spinner } from "../components/ui/spinner";
 import { ArrowLeftIcon, ArrowRightIcon } from "lucide-react";
@@ -15,7 +10,7 @@ import { FormError } from "../components/FormError";
 import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
 import { goBack } from "../navigation";
-import type { CollectionData, AnkiAuth, Status } from "../types";
+import type { AnkiAuth, CollectionData, LoginResult, Status } from "../types";
 
 export function LoginPage({
   status,
@@ -46,8 +41,8 @@ export function LoginPage({
     try {
       const { jobId } = await api.login(email, password);
       setPassword("");
-      const { collection, auth } = await waitForJob(jobId);
-      await onReplace(collection, auth);
+        const { decks, auth } = await waitForJob<LoginResult>(jobId);
+        await onReplace({ decks, noteTypes: {}, studiedNotes: {}, unstudiedNotes: {} }, auth);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "Sign in failed");
     } finally {

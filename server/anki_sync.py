@@ -13,7 +13,7 @@ from uuid import uuid4
 from anki.buildinfo import buildhash, version
 from zstandard import ZstdCompressor, ZstdDecompressor
 
-from .collection import export_collection
+from .collection import export_collection, export_decks
 
 DEFAULT_ENDPOINT = "https://sync.ankiweb.net/"
 SYNC_ENDPOINT = re.compile(
@@ -93,14 +93,19 @@ def login(username: str, password: str) -> dict:
     with _request(DEFAULT_ENDPOINT, "hostKey", "", {"u": username, "p": password}) as (endpoint, response):
         hkey = _read_json(response)["key"]
     try:
-        return sync(hkey, endpoint, username)
+        with _download_collection(hkey, endpoint) as (path, download_endpoint):
+            return {
+                "auth": {"hkey": hkey, "endpoint": download_endpoint, "email": username},
+                "decks": export_decks(path),
+            }
     except Exception as error:
         raise RuntimeError(
-            f"AnkiWeb sign-in succeeded, but collection download failed: {error}"
+            f"AnkiWeb sign-in succeeded, but the deck list could not be loaded: {error}"
         ) from error
 
 
-def sync(hkey: str, endpoint: str, email: str) -> dict:
+@contextmanager
+def _download_collection(hkey: str, endpoint: str):
     metadata_request = {"v": SYNC_VERSION, "cv": CLIENT_VERSION}
     with _request(endpoint, "meta", hkey, metadata_request) as (sync_endpoint, response):
         metadata = _read_json(response)
@@ -111,7 +116,15 @@ def sync(hkey: str, endpoint: str, email: str) -> dict:
         path = Path(directory) / "collection.anki2"
         with _request(sync_endpoint, "download", hkey, {}) as (download_endpoint, response):
             _write_collection(response, path)
+        yield path, download_endpoint
+
+
+def sync(
+    hkey: str, endpoint: str, email: str,
+    deck_id: int | None = None, include_children: bool = True,
+) -> dict:
+    with _download_collection(hkey, endpoint) as (path, download_endpoint):
         return {
             "auth": {"hkey": hkey, "endpoint": download_endpoint, "email": email},
-            "collection": export_collection(path),
+            "collection": export_collection(path, deck_id, include_children),
         }

@@ -24,8 +24,9 @@ class DownloadTests(unittest.TestCase):
         self.connection = Mock()
         self.connect = self.enterContext(patch("server.anki_sync.HTTPSConnection", return_value=self.connection))
         self.export = self.enterContext(patch("server.anki_sync.export_collection", return_value={"decks": []}))
+        self.decks = self.enterContext(patch("server.anki_sync.export_decks"))
 
-    def test_login_downloads_from_validated_sync_host_and_discards_temporary_collection(self):
+    def test_login_returns_only_deck_list_and_discards_temporary_collection(self):
         self.connection.getresponse.side_effect = [
             Response(b'{"key":"new-key"}'),
             Response(status=308, location="https://sync19.ankiweb.net/"),
@@ -35,14 +36,16 @@ class DownloadTests(unittest.TestCase):
 
         def extract(path: Path):
             self.assertEqual(path.read_bytes(), b"temporary collection")
-            return {"decks": []}
+            return [{"id": 2, "name": "Study"}]
 
-        self.export.side_effect = extract
+        self.decks.side_effect = extract
         result = login("me@example.com", "password")
 
-        self.assertEqual(result["auth"], {
-            "hkey": "new-key", "endpoint": "https://sync19.ankiweb.net/", "email": "me@example.com",
+        self.assertEqual(result, {
+            "auth": {"hkey": "new-key", "endpoint": "https://sync19.ankiweb.net/", "email": "me@example.com"},
+            "decks": [{"id": 2, "name": "Study"}],
         })
+        self.export.assert_not_called()
         self.assertEqual([call.args[0] for call in self.connect.call_args_list], [
             "sync.ankiweb.net", "sync.ankiweb.net", "sync19.ankiweb.net", "sync19.ankiweb.net",
         ])
@@ -53,7 +56,7 @@ class DownloadTests(unittest.TestCase):
         login_data = ZstdDecompressor().decompress(requests[0][2])
         self.assertEqual(json.loads(login_data), {"u": "me@example.com", "p": "password"})
         self.assertEqual(json.loads(requests[-1][3]["anki-sync"])["k"], "new-key")
-        self.assertFalse(self.export.call_args.args[0].exists())
+        self.assertFalse(self.decks.call_args.args[0].exists())
 
     def test_rejects_unsupported_endpoint_before_opening_connection(self):
         with self.assertRaisesRegex(ValueError, "Unsupported AnkiWeb sync endpoint"):

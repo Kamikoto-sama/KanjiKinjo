@@ -86,6 +86,7 @@ export type CollectionData = {
 };
 export type AnkiAuth = { hkey: string; endpoint: string; email: string };
 export type Correction = { spelling: string; reading: string; ruby: string };
+export type LoginResult = { auth: AnkiAuth; decks: Deck[] };
 export type DownloadResult = {
   auth: AnkiAuth;
   collection: CollectionData;

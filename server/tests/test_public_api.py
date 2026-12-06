@@ -115,4 +115,12 @@ class AnkiApiTests(unittest.IsolatedAsyncioTestCase):
         self.enqueue.assert_not_called()
         status, _, _ = await request(path, method="POST", body=b'{"hkey":"key"}')
         self.assertEqual(status, 200)
-        self.enqueue.assert_called_once_with(main.sync, "key", "https://sync.ankiweb.net/", "")
+        self.enqueue.assert_called_once_with(main.sync, "key", "https://sync.ankiweb.net/", "", None, True)
+
+    async def test_sync_passes_the_requested_deck_scope(self):
+        status, _, _ = await request(
+            "/api/anki/sync", method="POST",
+            body=b'{"hkey":"key","deckId":42,"includeChildren":false}',
+        )
+        self.assertEqual(status, 200)
+        self.enqueue.assert_called_once_with(main.sync, "key", "https://sync.ankiweb.net/", "", 42, False)

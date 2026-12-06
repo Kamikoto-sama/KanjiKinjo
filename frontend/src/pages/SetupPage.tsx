@@ -76,6 +76,9 @@ export function SetupPage({
   );
   const [selectedType, setSelectedType] = useState(draft?.selectedType || 0);
   const [error, setError] = useState("");
+    const [deckError, setDeckError] = useState("");
+    const [loadingDeck, setLoadingDeck] = useState(false);
+    const [deckAttempt, setDeckAttempt] = useState(0);
   const deckTrigger = useRef<HTMLSelectElement>(null);
   const [pendingDeckId, setPendingDeckId] = useState<number | null>(null);
   const config = useMemo(
@@ -132,11 +135,14 @@ export function SetupPage({
     initialConfig,
   ]);
   useEffect(() => {
+      setDeckError("");
     if (!deckId) {
       setTypes([]);
+        setLoadingDeck(false);
       return;
     }
     let active = true;
+      setLoadingDeck(true);
     api
       .noteTypes(deckId, includeChildren)
       .then((items) => {
@@ -155,12 +161,15 @@ export function SetupPage({
         );
       })
       .catch((reason) => {
-        if (active) setError(reason.message);
+          if (active) setDeckError(reason.message);
+      })
+        .finally(() => {
+            if (active) setLoadingDeck(false);
       });
     return () => {
       active = false;
     };
-  }, [deckId, includeChildren, hasUnstudiedData, snapshotVersion]);
+  }, [deckId, includeChildren, hasUnstudiedData, snapshotVersion, deckAttempt]);
 
   const current = types[selectedType];
     const hasHiddenWords = !showUnstudied && Boolean(
@@ -306,6 +315,19 @@ export function SetupPage({
                   />
               )}
           </div>
+            {loadingDeck && (
+                <p role="status" className="flex items-center gap-2">
+                    <Spinner aria-hidden="true"/> Loading deck…
+                </p>
+            )}
+            {deckError && (
+                <div className="flex items-center gap-2">
+                    <FormError message={deckError}/>
+                    <Button variant="outline" onClick={() => setDeckAttempt((attempt) => attempt + 1)}>
+                        Retry
+                    </Button>
+                </div>
+            )}
           {deckId > 0 && types.length > 0 && (
             <SetupMappingForm
               types={types}
@@ -336,6 +358,8 @@ export function SetupPage({
             disabled={
               !canContinue ||
               busy ||
+                loadingDeck ||
+                Boolean(deckError) ||
               (preview !== null &&
                 !Object.values(preview.wordsByType).some(
                   (words) => words.length,

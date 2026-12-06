@@ -43,6 +43,8 @@ class SyncInput(BaseModel):
     hkey: str
     endpoint: str = ""
     email: str = ""
+    deckId: int | None = None
+    includeChildren: bool = True
 
 
 app = FastAPI(title="KanjiKinjo API")
@@ -112,7 +114,9 @@ def anki_sync(payload: SyncInput):
         endpoint = normalize_endpoint(payload.endpoint)
     except ValueError as error:
         raise HTTPException(400, str(error)) from error
-    return enqueue_job(sync, payload.hkey, endpoint, payload.email)
+    return enqueue_job(
+        sync, payload.hkey, endpoint, payload.email, payload.deckId, payload.includeChildren,
+    )
 
 
 def enqueue_job(action, *args):

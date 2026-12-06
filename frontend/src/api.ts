@@ -3,6 +3,7 @@ import {
   lookupDictionary,
   publishCorrectedSnapshot,
   readCollection,
+  readDeckSource,
   readSnapshotInputs,
   readSourceVersion,
   readSyncSource,
@@ -10,6 +11,7 @@ import {
   sameSnapshotInputs,
   saveConfigAndSnapshot,
   saveCorrection as storeCorrection,
+  saveSelectedDeck,
   saveSyncedCollection,
   type SourceVersion,
 } from "./cache";
@@ -17,12 +19,14 @@ import {
   buildSnapshot,
   collectionDecks,
   collectionNoteTypes,
+  deckIds,
   newDuplicateRecords,
   prepareSnapshot,
   snapshotWords,
   validateCorrection,
 } from "./snapshot";
 import type {
+  AnkiAuth,
   CollectionData,
   Config,
   DownloadResult,
@@ -86,6 +90,46 @@ export type SyncResult = {
 
 type SnapshotInputs = Awaited<ReturnType<typeof readSnapshotInputs>>;
 type SyncSource = Awaited<ReturnType<typeof readSyncSource>>["version"];
+type DeckSelection = Pick<Config, "deckId" | "includeChildren">;
+
+function hasDeckNotes(collection: CollectionData, selection: DeckSelection) {
+    return (
+        collection.decks.some((deck) => deck.id === selection.deckId) &&
+        deckIds(collection, selection).every((id) => Object.hasOwn(collection.noteTypes, id))
+    );
+}
+
+function queueSync(auth: AnkiAuth, { deckId, includeChildren }: DeckSelection) {
+    return request<{ jobId: string }>("/anki/sync", {
+        method: "POST",
+        ...json({ ...auth, deckId, includeChildren }),
+    });
+}
+
+const deckDownloads = new Map<string, Promise<CollectionData>>();
+
+async function loadDeck(selection: DeckSelection): Promise<CollectionData> {
+    const { collection, auth, version } = await readDeckSource();
+    if (!collection) throw new Error("No Anki collection is available");
+    if (!auth || hasDeckNotes(collection, selection)) return collection;
+
+    const key = JSON.stringify([version.id, version.content, selection.deckId, selection.includeChildren]);
+    const pending = deckDownloads.get(key);
+    if (pending) return pending;
+
+    const download = (async () => {
+        const { jobId } = await queueSync(auth, selection);
+        const result = await waitForJob(jobId);
+        if (!hasDeckNotes(result.collection, selection))
+            throw new Error("The download did not contain the selected deck.");
+        const saved = await saveSelectedDeck(result.collection, result.auth, version);
+        if (!saved || !hasDeckNotes(saved, selection))
+            throw new Error("The deck changed while loading. Try again.");
+        return saved;
+    })().finally(() => deckDownloads.delete(key));
+    deckDownloads.set(key, download);
+    return download;
+}
 
 export type PreparedSetup = {
   config: Config;
@@ -163,8 +207,7 @@ export const api = {
     return collectionDecks(collection);
   },
   async noteTypes(deckId: number, includeChildren: boolean) {
-    const collection = await readCollection();
-    if (!collection) throw new Error("No Anki collection is available");
+      const collection = await loadDeck({ deckId, includeChildren });
     return collectionNoteTypes(collection, deckId, includeChildren);
   },
   login: (email: string, password: string) =>
@@ -173,19 +216,17 @@ export const api = {
       ...json({ email, password }),
     }),
   async sync(): Promise<{ jobId: string; source: SyncSource }> {
-    const { auth, version } = await readSyncSource();
+      const { auth, config, version } = await readSyncSource();
     if (!auth) throw new Error("Sign in to AnkiWeb first");
-    const { jobId } = await request<{ jobId: string }>("/anki/sync", {
-      method: "POST",
-      ...json(auth),
-    });
+      if (!config) throw new Error("Choose a deck first");
+      const { jobId } = await queueSync(auth, config);
     return { jobId, source: version };
   },
-  job: (id: string, signal?: AbortSignal) =>
+    job: <T>(id: string, signal?: AbortSignal) =>
     request<{
       status: "running" | "complete" | "error";
       message?: string;
-      result?: DownloadResult;
+        result?: T;
     }>(`/jobs/${id}`, { signal }),
   async applySync(
     result: DownloadResult,
@@ -194,6 +235,7 @@ export const api = {
     while (sameCollectionContent(await readSourceVersion(), source)) {
       const state = await readSnapshotInputs();
       if (!sameCollectionContent(state.version, source)) return null;
+        if (state.config && !hasDeckNotes(result.collection, state.config)) return null;
       const snapshot = state.config
         ? await buildFromInputs(result.collection, state.config, state)
         : null;
@@ -236,7 +278,14 @@ export const api = {
     return snapshot;
   },
   async prepareSetup(config: Config): Promise<PreparedSetup> {
-    const state = await readSnapshotInputs();
+      let state = await readSnapshotInputs();
+      if (!hasDeckNotes(requireCollection(state), config)) {
+          await loadDeck(config);
+          const updated = await readSnapshotInputs();
+          if (updated.version.id !== state.version.id)
+              throw new Error("The collection changed. Reopen deck setup.");
+          state = updated;
+      }
     const collection = requireCollection(state);
     const types = collectionNoteTypes(
       collection,
@@ -334,22 +383,22 @@ function retryableJobError(error: unknown) {
   return error instanceof TypeError || error instanceof SyntaxError;
 }
 
-export async function waitForJob(
+export async function waitForJob<T = DownloadResult>(
   id: string,
   signal?: AbortSignal,
-): Promise<DownloadResult> {
+): Promise<T> {
   let failures = 0;
   for (;;) {
     signal?.throwIfAborted();
     let result;
     try {
-      result = await api.job(id, signal);
+        result = await api.job<T>(id, signal);
       failures = 0;
     } catch (error) {
       if (!retryableJobError(error) || ++failures > 3) throw error;
     }
     if (result?.status === "complete") {
-      if (!result.result) throw new Error("The job returned no collection");
+        if (!result.result) throw new Error("The job returned no result");
       return result.result;
     }
     if (result?.status === "error")

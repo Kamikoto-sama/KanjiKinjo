@@ -48,7 +48,7 @@ class CollectionReader:
             self.models = json.loads(row["models"])
         else:
             self.decks = [
-                Deck(int(item["id"]), item["name"])
+                Deck(int(item["id"]), item["name"].replace("\x1f", "::"))
                 for item in self.connection.execute("SELECT id, name FROM decks")
             ]
             fields: dict[str, list[dict[str, str]]] = {}
@@ -149,7 +149,17 @@ class CollectionReader:
         ]
 
 
-def export_collection(path: Path) -> dict:
+def export_decks(path: Path) -> list[dict]:
+    reader = CollectionReader(path)
+    try:
+        return [{"id": deck.id, "name": deck.name} for deck in reader.decks]
+    finally:
+        reader.close()
+
+
+def export_collection(
+    path: Path, deck_id: int | None = None, include_children: bool = True
+) -> dict:
     """Extract deck metadata and note fields without retaining the collection."""
     reader = CollectionReader(path)
     try:
@@ -157,22 +167,26 @@ def export_collection(path: Path) -> dict:
         note_types: dict[str, list[dict]] = {}
         studied_notes: dict[str, list[dict]] = {}
         unstudied_notes: dict[str, list[dict]] = {}
-        for deck in reader.decks:
-            key = str(deck.id)
-            types = reader.note_types(deck.id, False)
+        ids = (
+            [deck.id for deck in reader.decks]
+            if deck_id is None else reader.deck_ids(deck_id, include_children)
+        )
+        for id_ in ids:
+            key = str(id_)
+            types = reader.note_types(id_, False)
             note_types[key] = [
                 {
                     "id": item.id,
                     "name": item.name,
                     "fields": item.fields,
                     "count": item.count,
-                    "samples": reader.note_samples(deck.id, False, item.id),
+                    "samples": reader.note_samples(id_, False, item.id),
                 }
                 for item in types
             ]
             studied_notes[key] = []
             unstudied_notes[key] = []
-            for note in reader.notes(deck.id):
+            for note in reader.notes(id_):
                 notes = studied_notes if note.studied else unstudied_notes
                 notes[key].append(
                     {"id": str(note.id), "modelId": note.model_id, "fields": note.fields}
