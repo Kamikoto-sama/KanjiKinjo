@@ -71,6 +71,7 @@ function Application() {
     duplicateCount: number;
     returnFocus?: HTMLElement;
   } | null>(null);
+    const [syncing, setSyncing] = useState(false);
   const pendingSync = useRef<{
     controller: AbortController;
     promise: Promise<SyncResult | null>;
@@ -85,6 +86,7 @@ function Application() {
     collectionEpoch.current++;
     pendingSync.current?.controller.abort();
     pendingSync.current = null;
+      setSyncing(false);
     savedSearch.current = "";
     sessionStorage.removeItem("setupDraft");
     setCollectionId(next.collectionId);
@@ -128,10 +130,13 @@ function Application() {
         throw error;
       }
     })().finally(() => {
-      if (pendingSync.current?.controller === controller)
+        if (pendingSync.current?.controller === controller) {
         pendingSync.current = null;
+            setSyncing(false);
+        }
     });
     pendingSync.current = { controller, promise, returnFocus };
+      setSyncing(true);
     return promise;
   }, []);
 
@@ -360,6 +365,7 @@ function Application() {
                     savedQuery={savedSearch}
                     config={status?.config || null}
                       hasAnkiSession={hasAnkiSession}
+                      syncing={syncing}
                       onSync={syncFromPage}
                   />
                 </Suspense>
@@ -438,6 +444,7 @@ function Application() {
                 snapshot={snapshot}
                 status={status}
                   dictionary={dictionary}
+                  syncing={syncing}
                   onSync={syncFromPage}
               />
             }

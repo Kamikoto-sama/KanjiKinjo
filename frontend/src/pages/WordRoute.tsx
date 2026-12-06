@@ -16,12 +16,14 @@ export function WordRoute({
   snapshot,
   status,
                               dictionary,
+                              syncing,
   onSync,
                             ...preference
                           }: UnstudiedPreference & {
   snapshot: Snapshot | null;
   status: Status | null;
     dictionary: CachedDictionary;
+    syncing: boolean;
   onSync: (returnFocus?: HTMLElement) => Promise<SyncResult | null>;
 }) {
   const location = useLocation();
@@ -97,6 +99,7 @@ export function WordRoute({
       snapshot,
       config: status?.config ?? null,
       hasAnkiSession: Boolean(status?.hasAnkiSession),
+        syncing,
       onSync,
     };
     return (

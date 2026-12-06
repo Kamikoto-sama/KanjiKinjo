@@ -389,7 +389,7 @@ test("dictionary download starts on demand, cancels on Back, and waits for Conti
   expect(similarDownloads).toBe(3);
 });
 
-test("the home route opens search and syncs an older snapshot", async ({
+test("the home route shows background sync while an older snapshot stays usable", async ({
   page,
 }) => {
   await seed(page, {
@@ -397,26 +397,51 @@ test("the home route opens search and syncs an older snapshot", async ({
     collection: collection("Old deck"),
     config,
     snapshot: {
-      ...snapshot("Old deck"),
+        ...snapshot("Old deck", [{
+            wordId: "cached-word",
+            noteIds: [resolved.id],
+            spelling: "転勤",
+            reading: "てんきん",
+            translations: ["job transfer"],
+            ruby: null,
+            match: "custom",
+        }]),
       syncedAt: new Date(Date.now() - 16 * 60_000).toISOString(),
     },
   });
   let jobs = 0;
+    const finishSync = Promise.withResolvers<void>();
   await page.route("**/api/anki/sync", async (route) => {
     jobs++;
     await route.fulfill({ json: { jobId: "automatic" } });
   });
-  await page.route("**/api/jobs/automatic", (route) =>
-    route.fulfill({
+    await page.route("**/api/jobs/automatic", async (route) => {
+        await finishSync.promise;
+        await route.fulfill({
       json: {
         status: "complete",
         result: { auth, collection: collection("Updated deck") },
       },
-    }),
-  );
+        });
+    });
   await page.goto("/");
   await expect(page).toHaveURL(/\/search$/);
+
+    const syncing = page.getByRole("button", { name: "Syncing…", exact: true });
+    try {
+        await expect(syncing).toBeVisible();
+        await expect(syncing).toBeDisabled();
+        await expect(syncing.locator("svg")).toHaveCSS("animation-name", "spin");
+        await page.getByRole("searchbox").fill("転勤");
+        await page.getByRole("link", { name: /job transfer/ }).click();
+        await expect(page).toHaveURL(/\/word\?/);
+        await expect(syncing).toBeVisible();
+    } finally {
+        finishSync.resolve();
+    }
+
   await expect(page.getByText("Updated deck", { exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Sync", exact: true })).toBeEnabled();
   expect(jobs).toBe(1);
 });
 

@@ -32,6 +32,7 @@ export type WordHeaderProps = UnstudiedPreference & {
   snapshot: Snapshot;
   config: Config | null;
   hasAnkiSession: boolean;
+    syncing: boolean;
   onSync: (returnFocus?: HTMLElement) => Promise<SyncResult | null>;
 };
 
@@ -39,6 +40,7 @@ export function WordLayout({
   snapshot,
   config,
   hasAnkiSession,
+                               syncing,
   onSync,
                              showUnstudied,
                              savingUnstudiedPreference,
@@ -58,9 +60,7 @@ export function WordLayout({
   const navigate = useNavigate();
   const focusSearchOnClose = useRef(false);
   const [linkDialogOpen, setLinkDialogOpen] = useState(false);
-  const [busy, setBusy] = useState(false);
   async function sync(trigger: HTMLButtonElement) {
-    setBusy(true);
     try {
       const result = await onSync(trigger);
       if (
@@ -71,8 +71,6 @@ export function WordLayout({
         toast.success("Deck synced");
     } catch (reason) {
       toast.error(reason instanceof Error ? reason.message : "Sync failed");
-    } finally {
-      setBusy(false);
     }
   }
 
@@ -109,16 +107,16 @@ export function WordLayout({
                 size="sm"
                 className="sync-button"
                 type="button"
-                disabled={busy}
-                aria-busy={busy}
+                disabled={syncing}
+                aria-busy={syncing}
                 onClick={(event) => void sync(event.currentTarget)}
               >
-                {busy ? (
+                  {syncing ? (
                   <Spinner aria-hidden="true" />
                 ) : (
                   <RefreshCwIcon aria-hidden="true" />
                 )}
-                {busy ? "Syncing…" : "Sync"}
+                  {syncing ? "Syncing…" : "Sync"}
               </Button>
             )}
             <DropdownMenu modal={false}>
